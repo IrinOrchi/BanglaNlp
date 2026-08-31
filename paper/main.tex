@@ -1,0 +1,438 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{fontspec}
+\newfontfamily\banglafont{Lohit Bengali}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{Class Imbalance in Regional Bangla Dialect Identification:\\
+A Benchmark Study with Interpretability Analysis}
+
+\author{
+\IEEEauthorblockN{Irin Hoque Orchi}
+\IEEEauthorblockA{Software Engineer\\
+Bdjobs.com Limited\\
+Dhaka, Bangladesh\\
+Email: [email]}
+}
+
+\maketitle
+
+\begin{abstract}
+Bangla is spoken by over 265 million people and exhibits substantial regional dialectal variation, yet natural language processing (NLP) resources for Bangla overwhelmingly target Standard Bangla. Recently released dialect corpora such as BanglaDial have made regional dialect identification feasible, but these corpora are inherently and severely class-imbalanced, a property that is acknowledged in their documentation but has not been empirically examined. This is an observational benchmark study, not a controlled experiment: we do not manipulate class imbalance directly, and our results are correlational associations between class size, confusability, and measured performance rather than demonstrated causal effects. On the BanglaDial dataset (11 regional dialects and Standard Bangla, 61,318 cleaned sentences), our strongest baseline (a linear SVM over combined word and character n-gram TF-IDF features) achieves a 5-fold cross-validated macro-F1 of 0.756 $\pm$ 0.004 (all uncertainty reported as std over folds unless noted), but individual class F1 ranges from 0.60 to 0.90; class size alone is a weak and non-significant predictor of this range (Pearson $r=0.11$, $p=0.74$ across the 12 classes). We evaluate three imbalance-handling strategies on both classifiers under cross-validation with a variance-corrected paired significance test and false-discovery-rate control: none produces a significant minority-class benefit, while all three significantly reduce LinearSVC's macro-F1. Auditing the corpus directly, we find that 2.33\% of cleaned sentences share identical text with a different dialect label elsewhere in the corpus -- an unavoidable, quantifiable ceiling on achievable accuracy that is disproportionately concentrated among five geographically adjacent central-Bangladesh dialects, providing a more direct explanation for their mutual confusability than geographic or linguistic proximity alone. We test a two-stage hierarchical classifier motivated by this confusability pattern: with realistic (92\%-accurate) stage-1 routing it significantly \emph{underperforms} the flat baseline, but with oracle (perfect) routing it significantly \emph{outperforms} it (macro-F1 0.797 vs.\ 0.756), showing that the decomposition itself is sound and that routing accuracy, not the architecture, is the bottleneck. All code and configuration needed to reproduce every number in this paper from the publicly released BanglaDial corpus are provided as supplementary material with a fixed random seed and documented library versions.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Bangla dialect identification, class imbalance, low-resource NLP, text classification, interpretability, regional language variation, reproducibility, cross-validation
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+Bangla (Bengali) is the seventh most spoken language in the world, with more than 265 million speakers, primarily in Bangladesh and the Indian state of West Bengal \cite{ref1}. Despite this scale, Bangla NLP research and resources are concentrated almost entirely on Standard Bangla, leaving the language's substantial regional dialectal diversity -- including Chittagonian, Sylheti, Noakhali, Barisal, and several other regional varieties -- significantly underrepresented in digital tools \cite{ref1,ref2}. Regional dialects differ from Standard Bangla in phonology, lexicon, and to some extent syntax, and are estimated to be spoken natively by tens of millions of people; Chittagonian alone has an estimated 13 million speakers and Sylheti approximately 11.8 million, with an additional diaspora community of roughly 400,000 Sylheti speakers in the United Kingdom \cite{ref1}.
+
+Recent work has begun to address this gap. Vashantor \cite{ref2} introduced a large-scale parallel corpus for translating five regional dialects into Standard Bangla and reported dialect identification accuracies of 84--86\% using multilingual and Bangla-specific BERT models. Kothon \cite{ref3} extended this with large parallel corpora specifically for Chittagonian and Sylheti. BanglaDial \cite{ref1} merged four existing dialectal resources (Vashantor, ONUBAD, Bhashamul/REGIPA, and the Bangla Dialect Dataset) into a single corpus spanning 12 classes -- 11 regional dialects and Standard Bangla -- explicitly noting in its own documentation that the resulting corpus is merged and imbalanced, reflecting the natural variation in speaker population and data availability across regions. The publicly released version of the corpus contains 63,303 raw sentence-label pairs; as detailed in Section III, we reduce this to 61,318 sentences after our own cleaning and deduplication pipeline, which we re-implemented and ran end-to-end for this study rather than relying on cached statistics.
+
+This acknowledged imbalance, however, has not itself been the subject of rigorous empirical study. Prior work on Bangla dialect identification reports overall accuracy or per-dialect scores on individually-collected, more balanced subsets \cite{ref2}, but no existing study systematically quantifies (a) how severely minority dialects are penalized when trained and evaluated on a realistically imbalanced, merged corpus such as BanglaDial, (b) whether standard imbalance-handling techniques recover this loss consistently and significantly across classifiers and cross-validation folds, or (c) what corpus-level and linguistic factors are associated with confusion between dialects, particularly among the classes that are not simply the smallest in the dataset. We frame this study around three research questions:
+
+\begin{itemize}
+\item \textbf{RQ1}: How much does per-class F1 vary across dialects on a realistically imbalanced merged corpus, and how strongly is this variation explained by class size alone?
+\item \textbf{RQ2}: Do standard imbalance-handling techniques (class-weighting, random oversampling, SMOTE) produce a statistically significant, classifier-consistent improvement in minority-class or overall performance once evaluated with cross-validation and a significance test corrected for fold non-independence and multiple comparisons?
+\item \textbf{RQ3}: What corpus-level and modeling factors are associated with the specific dialect pairs that are most confused, and does an architecture designed around this confusion pattern (a hierarchical, cluster-first classifier) improve on a flat baseline in practice?
+\end{itemize}
+
+We emphasize that this is an observational, correlational study: we measure associations between class size, corpus composition, and classifier performance on one publicly released corpus, and we do not claim to have isolated the causal effect of class imbalance independent of the many other ways these classes differ (data source, dialect-internal homogeneity, annotation process). Where we use causal-sounding language such as ``drives'' or ``explains'' below, it should be read as shorthand for a statistically supported association unless we explicitly report a controlled comparison (as in Section \ref{sec:ablation} and \ref{sec:crosslabel}).
+
+This gap matters practically: any downstream system built on such a merged corpus -- for automatic dialect-aware moderation, regional content recommendation, or sociolinguistic research -- will inherit this imbalance and its associated blind spots, and a practitioner who validates an imbalance-handling choice on a single train/test split, or on a single classifier, risks drawing conclusions that do not generalize.
+
+In this paper we present a benchmark study addressing this gap. Our contributions are:
+\begin{enumerate}
+\item We quantify the effect of class imbalance on dialect identification performance using the BanglaDial corpus, and directly test how much of the per-class F1 variation is explained by class size via a correlation analysis (RQ1), showing that macro-F1 conceals a substantial gap between majority and several minority/mid-sized dialects that is not well explained by size alone.
+\item We systematically evaluate three standard imbalance-handling strategies against class-agnostic baselines, on \emph{both} logistic regression and LinearSVC, under 5-fold stratified cross-validation with a variance-corrected paired significance test and false-discovery-rate control across all comparisons (RQ2), finding no significant minority-class benefit and a significant harm to the stronger classifier's overall performance.
+\item We audit the corpus directly for cross-label duplication -- identical sentence text appearing under more than one dialect label -- and show this is concentrated in exactly the dialects that are hardest to classify, providing a corpus-level, non-speculative contributor to confusability alongside geographic and lexical/orthographic association (RQ3).
+\item We propose and directly test a two-stage hierarchical classifier motivated by our own confusability analysis, and, using an oracle-routing control, isolate how much of its underperformance is attributable to routing error versus the decomposition itself (RQ3).
+\item We release the complete preprocessing and modeling pipeline, with a fixed random seed and documented library versions, as supplementary material (Section IV-F).
+\end{enumerate}
+
+\section{Literature Review}
+
+\subsection{Bangla Dialect Resources and Benchmarks}
+
+Vashantor \cite{ref2} was the first large-scale benchmark for translating Bangla regional dialects (Chittagong, Sylhet, Barisal, Noakhali, Mymensingh) into Standard Bangla, using mT5 and BanglaT5 for translation and mBERT/BanglaBERT for region detection, achieving 84.36\% and 85.86\% accuracy respectively on 6-way region classification. Kothon \cite{ref3} focused specifically on Chittagonian and Sylheti, contributing 8,000 and 9,300 sentence pairs respectively with rigorous native-speaker validation. BD-Dialect \cite{ref4} provides smaller (950-entry) but tightly aligned word- and clause-level parallel data across five dialects plus Standard Bangla and English. BanglaDial \cite{ref1} is, to our knowledge, the largest merged single-corpus resource for Bangla dialect classification, combining these and other sources into 63,303 raw sentence-label pairs (61,318 after our preprocessing, see Section III) across 12 classes.
+
+More recently, several works have moved beyond dataset construction to benchmarking downstream models on dialectal Bangla. Jawad et al. \cite{ref10} benchmark large language models on both Bangla dialect translation and dialectal sentiment analysis, evaluating how well LLMs preserve sentiment polarity when translating between dialects and Standard Bangla. Sami et al. \cite{ref11} construct a multi-stage framework for measuring dialectal bias in LLM question-answering across nine Bengali dialects, finding severe and systematic performance drops on highly divergent dialects: in their evaluation, the Chittagong dialect scores 5.44/10 on their bias-sensitivity metric compared to 7.68/10 for Tangail, a substantially more central and Standard-Bangla-proximate dialect. This finding is notable for our work because it independently corroborates, from an entirely different task (LLM question-answering quality) and methodology (LLM-as-judge evaluation), the same qualitative pattern we observe in Section V: Chittagong is comparatively easy to distinguish and handle correctly, while Tangail and its geographically central neighbors are systematically harder. Our work differs from both Jawad et al. and Sami et al. in scope and method: rather than benchmarking large language models on translation or question-answering quality, we focus specifically on the classification task of dialect identification itself, on the class-imbalance properties of the underlying corpus, and on interpretable, non-neural models whose per-class errors we can directly attribute to specific lexical and character-level features.
+
+\subsection{Dialect Identification and Confusability Beyond Bangla}
+
+Dialect identification is well studied outside Bangla, most extensively for Arabic through the Nuanced Arabic Dialect Identification (NADI) shared task series \cite{ref9}. An error analysis cited in \cite{ref9} found that roughly 66\% of the ``errors'' made by a single-label Arabic dialect classifier were cases where predicted and gold dialects were both linguistically plausible given genuine lexical overlap between geographically proximate dialects, motivating NADI's shift to multi-label identification. Our own confusion-matrix analysis (Section V-C) finds an analogous pattern for Bangla: misclassifications concentrate within a cluster of five geographically adjacent central-Bangladesh dialects (Kishoreganj, Narsingdi, Tangail, Narail, Rangpur), while dialects with more distinctive lexical and orthographic patterns and greater geographic separation are rarely confused with this cluster or each other. As in the Arabic case, this suggests a meaningful fraction of what a single-label evaluation counts as ``errors'' may reflect genuine overlap between dialects (and, as we show in Section \ref{sec:crosslabel}, genuine label noise from corpus merging) rather than model failure, and that multi-label or soft classification schemes may better fit the central-cluster dialects than the single-label setup BanglaDial and our own baselines use.
+
+\subsection{Imbalance-Handling, Pretrained Models, and Positioning}
+
+SMOTE \cite{ref5} remains the most widely used resampling technique, generating synthetic minority instances by interpolating between a minority sample and its nearest minority-class neighbors; we apply it to our TF-IDF \cite{ref12} feature vectors via imbalanced-learn \cite{ref13} (see Section VI for a caveat on interpolating in sparse TF-IDF space). Class-weighted loss is a simpler, often competitive alternative, supported for both our baseline classifiers via scikit-learn's \cite{ref14} \texttt{class\_weight="balanced"} option. Focal Loss \cite{ref6} offers a comparable re-weighting mechanism for neural training, which we do not perform here but outline as future work (Section VI). Prior benchmarking of imbalance-handling for text classification has generally used a single classifier, a single split, and no paired significance testing; our $2\times4$ grid under 5-fold CV with corrected significance testing (Section V-B) addresses this gap for Bangla dialect data specifically, though we note ours is one corpus and one language family, not a general claim.
+
+BanglaBERT \cite{ref7}, an ELECTRA-style model trained on 27.5GB of Bangla text, outperforms multilingual models on the Bangla Language Understanding Benchmark, including the SentNoB sentiment task \cite{ref8}; Vashantor \cite{ref2} shows BanglaBERT and mBERT reaching 84--86\% accuracy on a 6-dialect subset of the task we study. We deliberately restrict our experiments to classical linear models over TF-IDF features rather than BanglaBERT (Section IV-A) -- partly a practical constraint, and partly a choice in favor of the coefficient-level interpretability we rely on in Section V-C.
+
+Taken together, the literature establishes that Bangla dialect resources have matured rapidly since 2023 while their acknowledged imbalance remains empirically unexamined; that geography-linked confusability is documented for Arabic but not yet for Bangla; that imbalance-handling techniques are well studied in general text classification but not benchmarked, with cross-validation and significance testing, across multiple classifiers for Bangla dialect data; and that recent LLM benchmarks \cite{ref10,ref11} report dialect-dependent disparities consistent with, but not explained by, the confusability structure we examine. Our study combines a statistically validated, cross-classifier imbalance-handling comparison with a corpus-level and interpretability-driven confusability analysis for Bangla dialect identification; we are not aware of a prior study that does both together for this task, though we make this claim about the specific combination rather than about any individual component in isolation.
+
+\section{Dataset}
+
+We use the BanglaDial dataset \cite{ref1}, obtained from its public GitHub mirror under a CC BY 4.0 license.\footnote{\url{https://github.com/Mehraj-Hossain-Mahi/BanglaDial}} The raw corpus contains 63,303 sentence-label pairs across 12 classes: Standard Bangla and 11 regional dialects (Chittagong, Kishoreganj, Narail, Rangpur, Narsingdi, Tangail, Barisal, Sylhet, Mymensingh, Noakhali, and Rajshahi). The publicly released, pre-merged file contains only a \texttt{sentence} and a \texttt{label} column; no per-source-dataset identifier is retained, which we return to as a limitation in Section VI.
+
+\subsection{Preprocessing}
+
+We applied the following cleaning pipeline: (1) removal of URLs; (2) restriction of characters to the Bangla Unicode block plus basic punctuation and whitespace; (3) whitespace normalization; (4) removal of sentences shorter than two characters after cleaning; and (5) deduplication of exact (text, label) pairs. This reduced the corpus from 63,303 to \textbf{61,318} sentences. Table \ref{tab:classdist} shows the resulting per-class distribution.
+
+The largest class (Chittagong, 8,717 sentences) is \textbf{9.82$\times$} larger than the smallest (Rajshahi, 888 sentences). Figure \ref{fig:classdist} visualizes this imbalance.
+
+\begin{table}[t]
+\caption{Class distribution after preprocessing (reproduced)}
+\label{tab:classdist}
+\centering
+\begin{tabular}{lr}
+\toprule
+Dialect & \# Sentences \\
+\midrule
+Chittagong & 8,717 \\
+Kishoreganj & 8,675 \\
+Narail & 7,796 \\
+Rangpur & 5,876 \\
+Narsingdi & 5,833 \\
+Tangail & 5,483 \\
+Standard Bangla & 4,396 \\
+Barisal & 4,146 \\
+Sylhet & 3,798 \\
+Mymensingh & 3,212 \\
+Noakhali & 2,498 \\
+Rajshahi & 888 \\
+\midrule
+\textbf{Total} & \textbf{61,318} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig1_v3.png}
+\caption{Class distribution of the cleaned BanglaDial dataset (reproduced from the public GitHub release). The ratio between the largest and smallest class is 9.82.}
+\label{fig:classdist}
+\end{figure}
+
+\subsubsection{Preprocessing Diagnostic: Character Retention by Class}
+Step (2) of our cleaning pipeline restricts every sentence to the Bangla Unicode block plus a small punctuation whitelist. This step is not dialect-neutral: some regional orthographic conventions in the source data use characters, diacritic combinations, or Latin-script code-switched fragments that fall outside our whitelist more often than others. To quantify this, we measured, for every raw sentence, the fraction of characters retained after this restriction step, and averaged this fraction by class. Table \ref{tab:retention} reports the five lowest and the two highest-retention classes.
+
+\begin{table}[t]
+\caption{Mean character-retention rate after Unicode-block restriction, by class (lowest five and highest two)}
+\label{tab:retention}
+\centering
+\begin{tabular}{lc}
+\toprule
+Dialect & Mean retention rate \\
+\midrule
+Kishoreganj & 0.954 \\
+Tangail & 0.954 \\
+Narsingdi & 0.955 \\
+Rangpur & 0.960 \\
+Narail & 0.960 \\
+\midrule
+Standard Bangla & 0.9999 \\
+Noakhali & 0.9999 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Strikingly, the five lowest-retention classes are exactly the five dialects that form the confusion cluster identified independently in Section V-C (Kishoreganj, Narsingdi, Tangail, Rangpur, Narail), while Standard Bangla and Noakhali retain over 99.99\% of characters. We do not have evidence that this co-occurrence is causal -- it may simply reflect that these five source subsets used slightly noisier transcription conventions (e.g., stray Latin characters or symbols) rather than that meaningful dialectal markers are being stripped -- but it is a concrete, measurable association that we investigate further via a preprocessing ablation (Section \ref{sec:ablation}) rather than dismiss.
+
+\subsubsection{Leakage and Label-Noise Audit: Cross-Label Duplicate Sentences}
+\label{sec:crosslabel}
+
+Because BanglaDial merges four independently collected source datasets \cite{ref1}, we directly audited the cleaned corpus for two leakage-adjacent risks common to merged-corpus benchmarks: (i) whether identical sentence text appears under more than one dialect label (a form of label noise that caps achievable accuracy regardless of model quality, since a deterministic classifier cannot assign two different labels to one feature vector), and (ii) whether such cases concentrate in particular dialects. We do not check for near-duplicate (non-exact) text overlap across train/test folds, which we note as a limitation (Section VI); our stratified splitting and per-fold deduplication of exact (text, label) pairs (Section III-A) prevent exact-duplicate leakage across folds, but near-duplicates with minor spelling or spacing variation could still appear on both sides of a split.
+
+Grouping the final 61,318-sentence corpus by exact sentence text, we find 601 distinct sentence strings (covering 1,426 rows, 2.33\% of the corpus) that are attached to more than one dialect label. Of these 601 cross-label groups, 224 (37.3\%) involve two or more labels drawn \emph{exclusively} from the five-dialect central cluster (Kishoreganj, Narsingdi, Tangail, Narail, Rangpur), and all 10 possible pairwise combinations of these five dialects appear among the most frequent cross-label pairs (42--88 shared sentences per pair) -- for example, the single most common cross-label pair, Kishoreganj/Narsingdi (88 shared sentences), is also the single most frequent confusion pair in our confusion-matrix analysis (Section V-C). By contrast, Rajshahi -- the smallest class by sentence count -- appears in only 5 cross-label groups (12 rows total), indicating that this particular corpus-level issue is concentrated in the confusable central cluster rather than in the smallest class. We interpret this as a direct, corpus-level contributor to central-cluster confusability that does not require appeal to phonology or geography at all: some fraction of the ``errors'' our classifiers make on these five dialects are, by construction, unresolvable from the text alone, because the training data itself assigns the same text to different labels depending on which source subset it came from. This is consistent with, and arguably a more parsimonious explanation than, the character-retention association above, though the two are not mutually exclusive and we did not find a way to fully separate their contributions with the data available.
+
+\subsection{Train/Test Split}
+
+For the single held-out evaluation used in Sections V-A, V-C, and V-D for confusion-matrix, interpretability, and ablation analysis, we used a stratified 80/20 train-test split (49,054 train / 12,264 test sentences, random seed 42), preserving class proportions in both splits. All headline performance numbers, imbalance-handling comparisons, and significance tests (Sections V-B and V-E) instead use 5-fold stratified cross-validation, which is our primary evaluation protocol; the single 80/20 split is secondary and is used, in addition, for the confusion matrix, interpretability analysis, and preprocessing ablation (Sections V-A, V-C, V-D) where a single fixed trained model is needed for a specific analysis. We flag explicitly, at each point where a number is reported, which of the two protocols it comes from, since the two are not directly comparable and should not be averaged or conflated.
+
+\section{Methodology}
+
+\subsection{Feature Representation}
+
+We represent each sentence using a concatenation of word-level TF-IDF \cite{ref12} features (unigrams and bigrams, minimum document frequency 3, top 8,000 features) and character-level TF-IDF features (2--4 character n-grams, minimum document frequency 3, top 8,000 features), following prior work showing that character n-grams are effective for capturing dialectal spelling and orthographic variation not well represented by word-level tokenization; as text-based features, these capture orthographic and lexical patterns in how dialect speech is transcribed, not acoustic-phonetic properties of speech itself, which we do not have access to. We use classical linear models over these interpretable, hand-specified features rather than a pretrained transformer deliberately, not only due to the practical constraint discussed in Section VI, but because it lets us trace every classification decision back to a specific, human-readable n-gram (Section V-C) -- a form of interpretability that is substantially harder to obtain from contextual embeddings without additional machinery.
+
+\subsubsection{Hyperparameters}
+Table \ref{tab:hyperparams} lists every hyperparameter used in our pipeline, to support exact reproduction without reference to source code.
+
+\begin{table}[t]
+\caption{Hyperparameters used throughout}
+\label{tab:hyperparams}
+\centering
+\footnotesize
+\begin{tabular}{ll}
+\toprule
+Component & Setting \\
+\midrule
+Word TF-IDF & (1,2)-gram, min\_df=3, max=8000 \\
+Char TF-IDF & char (2,4)-gram, min\_df=3, max=8000 \\
+LogReg & max\_iter=2000 \\
+LinearSVC & max\_iter=5000 (LIBLINEAR) \\
+class\_weight & None or balanced (both tested) \\
+RandomOverSampler & match majority class count \\
+SMOTE & $k$=5 neighbors (capped per fold) \\
+CV & 5-fold stratified, shuffle=True \\
+Secondary split & 80/20, stratified \\
+Random seed & 42 (all components) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Terminology: Minority vs.\ Confusable Classes}
+We use ``minority class'' strictly to refer to sentence count (Rajshahi, the smallest at 888 sentences) and ``confusable cluster'' to refer to the five dialects (Kishoreganj, Narsingdi, Tangail, Narail, Rangpur) that dominate our confusion matrix. These are overlapping but distinct concepts throughout this paper: Rajshahi is small but not particularly confusable with any single other class (Table \ref{tab:baseline}), while the confusable cluster dialects range from mid-sized to among the largest classes in the corpus (Table \ref{tab:classdist}). Where we discuss ``minority-class F1'' in the imbalance-handling results (Section V-B), we mean Rajshahi specifically; where we discuss the ``confusion cluster'' or ``central-cluster dialects'' (Sections \ref{sec:crosslabel}, V-D, V-E), we mean the five-dialect set, which is a separate phenomenon from class size (Section V-A quantifies this distinction directly).
+
+\subsection{Cross-Validation Protocol and Significance Testing}
+
+To avoid drawing conclusions from a single, potentially unrepresentative train/test split -- a particular risk for a class with only 888 total examples such as Rajshahi -- we evaluate all eight classifier/imbalance-handling combinations under 5-fold stratified cross-validation. In each fold, TF-IDF vectorizers, resamplers, and classifiers are all refit on that fold's training portion only, so that no information from a held-out fold leaks into feature selection or resampling. We report the mean and standard deviation of macro-F1 and Rajshahi F1 across the five folds.
+
+A naive paired $t$-test across CV folds treats the five fold-level scores as independent samples, but they are not: consecutive folds' training sets overlap by construction (each pair of 80\%-sized training folds shares roughly 60\% of its instances), which understates the true variance and inflates the apparent significance of small differences \cite{ref16}. We therefore use the corrected resampled $t$-test of Nadeau and Bengio \cite{ref16}, which inflates the naive variance estimate by a factor of $(1/k + n_{\text{test}}/n_{\text{train}})$ -- for our $k=5$ folds with $n_{\text{test}}\!\approx\!12{,}264$ and $n_{\text{train}}\!\approx\!49{,}054$, this corresponds to a $1.5\times$ inflation of the standard error relative to the naive test. Because we run 6 imbalance-handling comparisons $\times$ 2 metrics (macro-F1, Rajshahi F1) $=$ 12 hypothesis tests in total, we additionally apply Benjamini-Hochberg false-discovery-rate (FDR) correction \cite{ref17} across all 12 corrected $p$-values, and report the resulting $q$-values; we consider a result significant only at $q<0.05$.
+
+\subsection{Baseline Classifiers}
+
+We evaluate two linear classifiers as baselines: logistic regression and linear support vector classification (LinearSVC, using the LIBLINEAR solver \cite{ref15}), both without any imbalance correction.
+
+\subsection{Imbalance-Handling Strategies}
+
+We compare three imbalance-handling strategies against the unweighted baselines, evaluating \textbf{all three on both classifiers}:
+\begin{itemize}
+\item \textbf{Class-weighted loss}: both logistic regression and LinearSVC re-weighted with scikit-learn's \texttt{balanced} class weighting, which weights each class inversely proportional to its frequency.
+\item \textbf{Random oversampling}: minority classes in the training portion of each fold are randomly oversampled with replacement until all classes match the majority class count, then used to train both classifiers.
+\item \textbf{SMOTE} \cite{ref5}: synthetic minority oversampling applied directly to the concatenated TF-IDF feature vectors within each fold's training portion, with $k=5$ nearest neighbors (bounded by the smallest class's per-fold training count), then used to train both classifiers.
+\end{itemize}
+This gives a full $2\times4$ grid (2 classifiers $\times$ \{baseline, class-weight, random oversample, SMOTE\}), evaluated under 5-fold cross-validation, reported in full in Table \ref{tab:imbalance_cv}. We note a specific limitation of applying SMOTE to sparse, high-dimensional TF-IDF vectors rather than the dense, lower-dimensional continuous features it was originally designed for \cite{ref5}: linear interpolation between two sparse TF-IDF vectors produces a synthetic vector whose non-zero coordinates are the union of the two originals' vocabularies with averaged weights, which does not correspond to the TF-IDF representation of any real, coherent sentence and can land in a region of feature space unlike any genuine minority-class example. This is a known, general critique of applying SMOTE to sparse bag-of-words-style representations rather than an issue specific to our corpus, and it is a plausible contributing explanation, alongside the classifier-objective hypothesis in Section V-B, for why SMOTE does not reliably help in our results.
+
+\subsection{Interpretability Analysis}
+
+To characterize what each model learns, we extract the top-weighted word and character n-gram features for each class from the one-vs-rest coefficients of the class-weighted LinearSVC model trained on the held-out 80/20 split (Section III-B), filtering out features with fewer than two non-whitespace characters, and additionally excluding any feature whose first character is a Bangla dependent vowel sign or virama (Unicode combining marks that cannot begin a standalone word or morpheme), since such features are necessarily intra-word character-n-gram artifacts rather than plausible morphemes; we verify this filter directly against each retained feature's Unicode category rather than by inspection alone. We additionally analyze the normalized confusion matrix from that same split to identify the most frequently confused dialect pairs, and relate these pairs to the corpus-level and lexical/orthographic factors examined in Sections \ref{sec:crosslabel} and \ref{sec:ablation}.
+
+\subsection{Reproducibility}
+
+All experiments were re-implemented end-to-end and executed for this version of the paper. We used scikit-learn 1.8.0 \cite{ref14}, imbalanced-learn 0.14.2 \cite{ref13}, pandas 3.0.2, numpy 2.4.4, and scipy 1.17.1, with a fixed random seed of 42 for all splits and for all stochastic components of model fitting and resampling. The complete cross-validation pipeline -- preprocessing, vectorization, training, and evaluation for all eight configurations across five folds -- runs in under eight minutes on a standard CPU. All preprocessing, modeling, significance-testing, ablation, and hierarchical-classifier scripts, together with their raw output logs, this paper's LaTeX source, and a README documenting exact reproduction steps, are provided as supplementary material and are being published at \url{https://github.com/IrinOrchi/BanglaNlp-}. At the time of writing this repository is in the process of being populated; readers who find it not yet live are encouraged to contact the corresponding author directly, and we commit to having it complete no later than camera-ready.
+
+\section{Results}
+
+\subsection{Baseline Performance and the Imbalance Effect}
+
+Table \ref{tab:baseline} reports macro-F1 and weighted-F1 for both baseline classifiers on the held-out 80/20 split. LinearSVC outperforms logistic regression overall (macro-F1 0.755 vs. 0.738); the cross-validated estimates in Section V-B (0.756 $\pm$ 0.004 and 0.741 $\pm$ 0.006 respectively) confirm this gap is stable across folds.
+
+\begin{table}[t]
+\caption{Baseline classifier performance, held-out 80/20 split (no imbalance handling)}
+\label{tab:baseline}
+\centering
+\begin{tabular}{lccc}
+\toprule
+Model & Macro-F1 & Weighted-F1 & Rajshahi F1 \\
+\midrule
+Logistic Regression & 0.738 & 0.745 & 0.634 \\
+LinearSVC & \textbf{0.755} & \textbf{0.759} & \textbf{0.715} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig2_v3.png}
+\caption{Normalized confusion matrix for the baseline logistic regression classifier (held-out 80/20 split). Rows are true labels, columns are predicted labels.}
+\label{fig:confmat}
+\end{figure}
+
+Critically, aggregate macro-F1 conceals substantial per-class variation. Figure \ref{fig:confmat} shows the normalized confusion matrix for the logistic regression baseline. The minority class Rajshahi achieves high precision (0.94) but poor recall (0.48) under logistic regression -- the model rarely predicts Rajshahi at all, defaulting to more frequent classes when uncertain. More strikingly, several mid-sized classes that are not the smallest in the dataset perform even worse: Narsingdi (5,833 training sentences, roughly 6.6$\times$ larger than Rajshahi) achieves only F1 = 0.581--0.604 across both baselines, and Tangail achieves F1 = 0.606--0.623. By contrast, Kishoreganj -- despite being the single dialect most often confused \emph{with} Narsingdi and Tangail (Section V-C) -- is itself classified comparatively well (F1 = 0.715--0.724), close to or above the Rajshahi baseline.
+
+\subsubsection{Quantifying the Class-Size/F1 Relationship (RQ1)}
+Table \ref{tab:perclass} reports complete per-class precision, recall, and F1 for the LinearSVC baseline on the held-out 80/20 split, alongside total class size, so the size/performance relationship can be inspected directly rather than argued qualitatively.
+
+\begin{table}[t]
+\caption{Per-class precision, recall, F1 (LinearSVC baseline, held-out 80/20 split), and total class size, sorted by size.}
+\label{tab:perclass}
+\centering
+\small
+\begin{tabular}{lrccc}
+\toprule
+Dialect & $N$ & Prec. & Rec. & F1 \\
+\midrule
+Chittagong & 8717 & 0.904 & 0.885 & 0.895 \\
+Kishoreganj & 8675 & 0.705 & 0.745 & 0.724 \\
+Narail & 7796 & 0.768 & 0.809 & 0.788 \\
+Rangpur & 5876 & 0.749 & 0.750 & 0.749 \\
+Narsingdi & 5833 & 0.618 & 0.590 & 0.604 \\
+Tangail & 5483 & 0.627 & 0.620 & 0.623 \\
+Standard Bangla & 4396 & 0.757 & 0.830 & 0.792 \\
+Barisal & 4146 & 0.849 & 0.805 & 0.826 \\
+Sylhet & 3798 & 0.840 & 0.830 & 0.835 \\
+Mymensingh & 3212 & 0.716 & 0.702 & 0.709 \\
+Noakhali & 2498 & 0.847 & 0.764 & 0.803 \\
+Rajshahi & 888 & 0.871 & 0.607 & 0.715 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Across these 12 classes, the Pearson correlation between total class size and F1 is $r=0.108$ ($p=0.74$), and between $\log$(class size) and F1 is $r=0.091$ ($p=0.78$); the Spearman rank correlation is $\rho=0.077$ ($p=0.81$). All three are small in magnitude and far from conventional significance thresholds. We read this as direct, quantitative support for our qualitative observation: class size alone is a weak and statistically non-significant predictor of per-class F1 in this corpus, and factors other than sentence count -- which Sections \ref{sec:crosslabel} through V-E investigate directly -- are doing most of the explanatory work. We caution against over-interpreting the non-significance itself: with only 12 data points, this correlation analysis has limited statistical power to detect a true weak-to-moderate association, so ``non-significant'' here should be read as ``not detected at this sample size'' rather than definitive evidence of zero relationship. This indicates that raw class size alone does not explain classification difficulty, and that confusability is directionally asymmetric: Kishoreganj acts as a persistent distractor for its neighbors without suffering equally in its own F1.
+
+\subsection{Effect of Imbalance-Handling Methods: Cross-Validated and Significance-Tested}
+
+Table \ref{tab:imbalance_cv} and Figure \ref{fig:imbalance_cv} report our primary imbalance-handling results: mean $\pm$ standard deviation across 5 stratified folds, for all eight classifier/configuration combinations.
+
+\begin{table}[t]
+\caption{Effect of imbalance-handling methods, 5-fold stratified CV (mean $\pm$ std). Best mean per column in bold. $^\ddagger$ indicates a statistically significant difference from the same-classifier baseline after Nadeau-Bengio variance correction \emph{and} Benjamini-Hochberg FDR correction across all 12 tests ($q<0.05$).}
+\label{tab:imbalance_cv}
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Config. & Macro-F1 & Rajshahi F1 \\
+\midrule
+LogReg (base) & 0.741 $\pm$ 0.006 & 0.647 $\pm$ 0.039 \\
+LinearSVC (base) & \textbf{0.756} $\pm$ 0.004 & \textbf{0.701} $\pm$ 0.016 \\
+LogReg + class-wt. & 0.736 $\pm$ 0.003 & 0.644 $\pm$ 0.018 \\
+LinearSVC + class-wt. & 0.750$^\ddagger$ $\pm$ 0.003 & 0.676 $\pm$ 0.024 \\
+LogReg + RandomOS & 0.740 $\pm$ 0.003 & 0.654 $\pm$ 0.020 \\
+LinearSVC + RandomOS & 0.744$^\ddagger$ $\pm$ 0.004 & 0.675 $\pm$ 0.023 \\
+LogReg + SMOTE & 0.738 $\pm$ 0.005 & 0.655 $\pm$ 0.027 \\
+LinearSVC + SMOTE & 0.745$^\ddagger$ $\pm$ 0.004 & 0.680 $\pm$ 0.024 \\
+\bottomrule
+\end{tabular}
+\\[2pt]
+\footnotesize RandomOS = random oversampling; class-wt. = class-weighted loss.
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig3_cv_v4.png}
+\caption{Macro-F1 and Rajshahi F1 across all eight configurations, 5-fold stratified CV, error bars show $\pm 1$ std. Asterisks mark a statistically significant macro-F1 difference from the same-classifier baseline (Nadeau-Bengio corrected paired $t$-test with Benjamini-Hochberg FDR correction across all 12 tests, $q<0.05$). No Rajshahi F1 difference remains significant after both corrections.}
+\label{fig:imbalance_cv}
+\end{figure}
+
+Three findings stand out, and all three are now backed by a significance test corrected for both CV-fold non-independence and multiple comparisons, rather than either single-split point estimates or a naive paired $t$-test. First, \textbf{no configuration in the full grid improves both overall macro-F1 and minority-class F1 simultaneously relative to the LinearSVC baseline}: the unweighted LinearSVC baseline achieves the best mean macro-F1 (0.756) and the best mean Rajshahi F1 (0.701) of all eight configurations. Second, \textbf{once corrected, none of the three imbalance-handling techniques produces a statistically significant change in Rajshahi F1 for either classifier} ($q>0.19$ in all six cases). This is a materially different conclusion from what a naive paired $t$-test on the same fold data would suggest: the uncorrected test gives $p<0.05$ for all three LinearSVC comparisons on Rajshahi F1 (Section IV-B), but after accounting for fold non-independence and for testing 12 hypotheses, none of these survive. We view this discrepancy itself as a useful cautionary result: an uncorrected CV-fold significance test on a class this small (888 total examples) can manufacture an appearance of significance that a more conservative, appropriate test does not support. Third, \textbf{the reduction in overall macro-F1 for LinearSVC under all three imbalance-handling techniques does survive both corrections} ($q=0.022$ for class-weighting, $q=0.001$ for random oversampling, $q=0.001$ for SMOTE), while logistic regression's macro-F1 shows no significant change under any technique. Narsingdi shows only marginal and inconsistent movement across all eight configurations (not separately tabulated), reinforcing that imbalance correction does not address confusability-driven errors regardless of classifier.
+
+We offer a mechanistic hypothesis for the macro-F1 asymmetry rather than reporting it as an unexplained curiosity. LinearSVC's decision boundary is set by a margin-maximization objective over support vectors near the class boundary; both class-weighting and synthetic/duplicated minority points directly perturb which points act as support vectors and how heavily they are penalized across \emph{all} classes simultaneously, which can shift an already near-optimal decision surface away from its data-driven optimum for classes that were not the target of correction. Logistic regression's probabilistic, log-loss-based boundary is comparatively less sensitive to the addition or duplication of individual points far from the current decision surface, which is consistent with the negligible and non-significant macro-F1 movement we observe for that classifier. We present this as a plausible explanation motivated by the classifiers' respective objectives, not as a separately verified causal mechanism, and view a more direct test (e.g., tracking support vector membership before and after resampling) as future work. Practically, the safest conclusion from this analysis is a negative one: for this dataset and this pair of classifiers, none of the three imbalance-handling techniques we tested can be recommended, since the best-case outcome is no significant change and the realistic outcome for the stronger classifier is a significant reduction in overall performance.
+
+\subsection{Interpretability: What Distinguishes Dialects}
+
+Table \ref{tab:ngrams} lists the top discriminative n-grams extracted from the one-vs-rest coefficients of the class-weighted LinearSVC model for six illustrative classes, verified directly against our trained model rather than reported from memory. All listed n-grams were additionally screened programmatically against Unicode character categories: we discarded any candidate whose first character is a Bangla dependent vowel sign or virama (e.g., the raw top-weighted candidates {\banglafont েমাল} for Barisal, {\banglafont েছ} for Standard Bangla, and {\banglafont োই}/{\banglafont ্যা} for Rajshahi), since such a candidate is a combining mark that cannot begin a standalone Bangla word or morpheme and is therefore necessarily a fragment spanning a character-n-gram window across a word-internal boundary, not a plausible morpheme; we replaced each with the next-highest-weighted, Unicode-valid candidate for that class. Every n-gram in Table \ref{tab:ngrams} is further annotated as ``Confirmed'' (matches a documented dialectal morpheme against general Bangla dialectological descriptions) or ``Unverified'' (a Unicode-valid, word-plausible fragment whose specific linguistic status we did not independently confirm against a cited reference grammar). The model assigns high weight for Chittagong to {\banglafont আঁ} and {\banglafont আঁর}, nasalized first-person pronoun forms distinctive to Chittagonian; for Barisal to {\banglafont মুই} and {\banglafont মোর}, first-person pronoun variants; and for Standard Bangla to the honorific third-person pronoun {\banglafont তিনি}. These confirmed markers give us confidence that the classifier is learning genuine dialectal signal for at least these classes rather than dataset-specific artifacts; the remaining, shorter fragments in Table \ref{tab:ngrams} are plausible but not independently verified against a reference grammar, and we report them with that caveat rather than asserting linguistic significance we cannot confirm.
+
+\begin{table}[t]
+\caption{Top discriminative n-grams per class (class-weighted LinearSVC), extracted from trained model coefficients. ``Confirmed'' = matches a documented dialectal morpheme; ``Unverified'' = plausible fragment, linguistic status not independently confirmed.}
+\label{tab:ngrams}
+\centering
+\small
+\begin{tabular}{lll}
+\toprule
+Dialect & Top n-grams & Status \\
+\midrule
+Chittagong & {\banglafont আঁ, আঁর} & Confirmed \\
+ & {\banglafont নো, গর} & Unverified \\
+Barisal & {\banglafont মোর, মুই} & Confirmed \\
+ & {\banglafont ম্মে, ইবে} & Unverified \\
+Standard Bangla & {\banglafont তিনি} & Confirmed \\
+ & {\banglafont টি, সে, ছিল} & Unverified \\
+Rajshahi & {\banglafont হেব, ড্যা, গো} & Unverified \\
+Narsingdi & {\banglafont তুই} & Confirmed$^{a}$ \\
+ & {\banglafont অনে, ইবো} & Unverified \\
+Tangail & {\banglafont ছিলো} & Confirmed$^{b}$ \\
+ & {\banglafont ইসা, তাছ, গোর} & Unverified \\
+\bottomrule
+\end{tabular}
+\\[2pt]
+\footnotesize $^{a}$informal 2nd-person marker. $^{b}$past-tense marker. All entries screened to exclude Unicode dependent-mark-initial fragments (see text).
+\end{table}
+
+Analysis of the confusion matrix reveals that the most frequently confused (true, predicted) pairs overwhelmingly involve five dialects: Kishoreganj, Narsingdi, Tangail, Narail, and Rangpur. In raw test-set counts from the LinearSVC baseline, the largest confusions are Narsingdi$\rightarrow$Kishoreganj (185 instances), Kishoreganj$\rightarrow$Narsingdi (165), Tangail$\rightarrow$Kishoreganj (106), Narsingdi$\rightarrow$Tangail (99), and Tangail$\rightarrow$Narail (88); all ten of the largest off-diagonal confusions in the entire $12\times12$ matrix occur exclusively within this five-dialect set. These regions are geographically adjacent, situated in central and north-central Bangladesh in and around the greater Dhaka division. Three independent pieces of evidence are associated with this pattern without our being able to fully separate their individual contributions: (i) the direct, corpus-level cross-label duplication documented in Section \ref{sec:crosslabel}, which by construction makes some fraction of these errors unresolvable from text alone; (ii) the lower character-retention rate for the same five classes under our preprocessing pipeline (Section III-A-1), which survives a preprocessing ablation using a substantially different filter (Section \ref{sec:ablation}) but cannot be fully disentangled from a shared non-linguistic cause; and (iii) possible lexical and orthographic proximity between these geographically neighboring dialects, consistent with the pattern but not isolated from (i) and (ii) in our design. By contrast, dialects with more distinctive lexical and orthographic patterns and greater geographic separation from this cluster -- Chittagong, Sylhet, Noakhali, and Barisal -- are comparatively rarely confused with one another or with the central cluster, consistent with their higher individual F1 scores (0.80--0.90 for Chittagong and Sylhet under the LinearSVC baseline) despite Chittagong and Sylhet not being the largest classes in the dataset, and despite Noakhali having one of the highest character-retention rates and one of the fewest cross-label duplicates. We report all three explanations as associated with, rather than proven causes of, the confusability pattern, and view apportioning their relative contributions as an important direction for future work using source-labeled data.
+
+\subsection{Ablation: Is the Confusion Cluster a Preprocessing Artifact?}
+\label{sec:ablation}
+
+Section III-A-1 reported that the same five central-Bangladesh dialects that dominate our confusion matrix also have the lowest character-retention rate under our Unicode-block restriction step -- a coincidence that, under independence, would occur by chance in fewer than 1 in 700 random groupings of 5 classes out of 12, and therefore warrants direct investigation rather than a passing mention. We re-ran the entire pipeline with an independently-motivated, substantially different cleaning function: instead of whitelisting the Bangla Unicode block plus a fixed punctuation set, we retain any character in Unicode categories Letter, Number, or Mark (i.e., \texttt{unicodedata.category(ch)[0] in \{'L','N','M'\}}), following the general-purpose Unicode-category filter used in the original BanglaDial authors' own published preprocessing notebook. This filter is not simply ``less aggressive'': it retains non-Bangla scripts that the strict filter excludes, but (unlike the strict filter) does not explicitly whitelist punctuation, so the two filters strip different, only partially overlapping sets of characters.
+
+Under this relaxed filter, the resulting cleaned corpus has 60,967 sentences (compared to 61,318 under our primary pipeline), and the same five dialects -- Kishoreganj, Narsingdi, Tangail, Rangpur, and Narail -- remain the five lowest by character-retention rate (92.2--93.9\%, compared to 92.9--99.99\% for the other seven classes), matching the ranking under the strict filter exactly. Re-training both baseline classifiers on this alternative cleaning produces closely comparable overall performance (LinearSVC macro-F1 0.745, Rajshahi F1 0.664, versus 0.755 and 0.715 under our primary pipeline), and critically, \textbf{10 of the top 10 largest confusion pairs remain exclusively within the same five-dialect cluster under both classifiers and both preprocessing pipelines}. Since two reasonably-motivated but substantially different character-filtering choices produce the identical confusability cluster, we conclude that our specific choice of cleaning regex is not the primary driver of the central-cluster confusability finding, which strengthens rather than undermines our interpretability claim in Section V-C. We cannot rule out that \emph{both} filters are responding to a shared, non-linguistic property of these five source subsets (e.g., a common transcription convention across the sources BanglaDial merged for these particular dialects, which we cannot verify without the missing source labels discussed in Section VI), so we still regard the confound as open rather than closed, but the ablation rules out the narrowest version of the concern -- that our own regex choice manufactured the pattern.
+
+\subsection{Testing a Hierarchical Cluster-First Classifier, With an Oracle-Routing Control}
+\label{sec:hierarchical}
+
+Both our own confusability analysis and the NADI literature on Arabic dialect confusability \cite{ref9} suggest a natural architectural response to a confusable sub-cluster: a two-stage hierarchical classifier that first routes a sentence into the five-dialect central cluster or the remaining seven more distinctive classes, then applies a second-stage classifier trained only within the predicted group. This is an intuitively appealing fix that, to our knowledge, had not been directly tested for Bangla dialect data prior to this study. We implement it and evaluate it under the same 5-fold stratified CV protocol as Section V-B, using LinearSVC (our strongest baseline) for the stage-1 binary router and both stage-2 multiclass classifiers, so that any difference from the flat 12-way LinearSVC baseline is attributable to the hierarchical decomposition itself rather than a change of base classifier. To isolate how much of any observed effect is attributable to routing error specifically, versus the decomposition strategy itself, we evaluate two routing conditions: \textbf{hard routing}, where stage 2 uses the stage-1 classifier's predicted group (the realistic, deployable condition), and \textbf{oracle routing}, where stage 2 uses each test sentence's true group membership (an upper bound representing perfect routing, not a deployable system).
+
+\begin{table}[t]
+\caption{Stage-1 (cluster-vs-other) router performance, 5-fold CV (mean $\pm$ std).}
+\label{tab:stage1}
+\centering
+\small
+\begin{tabular}{lcc}
+\toprule
+Metric & Cluster class & Other class \\
+\midrule
+Precision & 0.922 $\pm$ 0.005 & 0.919 $\pm$ 0.002 \\
+Recall & 0.935 $\pm$ 0.002 & 0.904 $\pm$ 0.006 \\
+F1 & 0.928 $\pm$ 0.002 & 0.911 $\pm$ 0.003 \\
+\bottomrule
+\end{tabular}
+\\[2pt]
+\footnotesize Overall accuracy: 0.921 $\pm$ 0.002. Class sizes: cluster $\approx$60\%, other $\approx$40\% of the corpus, so this is a mildly imbalanced binary task, not a near-50/50 one.
+\end{table}
+
+Table \ref{tab:stage1} shows the stage-1 router is reasonably balanced across both classes (F1 0.928 and 0.911), so its 92.1\% accuracy is not an artifact of collapsing onto the majority group; roughly 8\% of sentences are still genuinely misrouted in both directions.
+
+\begin{table}[t]
+\caption{Flat vs.\ hard-routed vs.\ oracle-routed hierarchical LinearSVC, 5-fold CV (mean $\pm$ std). $^\ddagger$ = significant vs.\ flat baseline after Nadeau-Bengio correction and Benjamini-Hochberg FDR correction across all 8 hierarchical-vs-flat tests in this table ($q<0.05$).}
+\label{tab:hierarchical}
+\centering
+\small
+\begin{tabular}{lccc}
+\toprule
+Metric & Flat & Hard-routed & Oracle-routed \\
+\midrule
+Macro-F1 & \textbf{0.756}$\pm$.004 & 0.736$^\ddagger$$\pm$.006 & 0.797$^\ddagger$$\pm$.004 \\
+Rajshahi F1 & 0.701$\pm$.016 & 0.661$\pm$.028 & \textbf{0.773}$^\ddagger$$\pm$.022 \\
+Narsingdi F1 & 0.613$\pm$.010 & 0.591$^\ddagger$$\pm$.012 & \textbf{0.640}$^\ddagger$$\pm$.012 \\
+Tangail F1 & 0.624$\pm$.009 & 0.610$\pm$.008 & \textbf{0.657}$^\ddagger$$\pm$.012 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table \ref{tab:hierarchical} shows a pattern that a hard-routing-only experiment (our original design) would have missed entirely. With \textbf{hard routing}, the hierarchical classifier significantly \emph{underperforms} the flat baseline on macro-F1 ($-0.020$, $q=0.0036$) and Narsingdi F1 ($-0.021$, $q=0.0154$), with Rajshahi and Tangail F1 also lower but not significant after correction ($q=0.094$ and $q=0.090$). With \textbf{oracle routing}, the same decomposition significantly \emph{outperforms} the flat baseline on every metric we tracked: macro-F1 by $+0.042$ ($q=0.0002$), Rajshahi F1 by $+0.072$ ($q=0.016$), Narsingdi F1 by $+0.028$ ($q=0.0010$), and Tangail F1 by $+0.034$ ($q=0.029$). This directly isolates the source of the earlier negative result: the hierarchical \emph{decomposition itself} is sound and, with perfect routing, provides a substantial and broad-based improvement, including on the very dialects (Narsingdi, Tangail, and even the unrelated minority class Rajshahi) it was intended to help. The realistic 92.1\% stage-1 routing accuracy is the entire bottleneck, not the architecture. We report this as a genuine, nuanced finding rather than a simple negative result: an intuitively appealing fix fails in its most natural implementation, but a controlled ablation shows precisely why, and quantifies the upper bound available if routing accuracy can be improved (e.g., via a stronger or transformer-based stage-1 router while retaining an interpretable stage-2, or via soft routing that retains stage-2 candidates from both branches weighted by stage-1 confidence, or via the multi-label framing suggested by the NADI literature \cite{ref9} rather than a hard single-label route). We see the oracle-routing result as the more actionable takeaway of this section for future work on this task.
+
+\section{Discussion and Limitations}
+
+Our results have six practical implications. First, papers reporting only aggregate accuracy or macro-F1 on merged, imbalanced Bangla dialect corpora such as BanglaDial risk overstating real-world readiness: a macro-F1 of 0.756 sounds reasonable, but conceals F1 scores as low as 0.60--0.90 for individual dialects, and this range is only weakly and non-significantly associated with class size ($r=0.11$, $p=0.74$; Section V-A), so size-based intuitions about which classes will struggle are unreliable. Second, imbalance-handling techniques, while occasionally appearing helpful on a single train/test split, show no statistically significant minority-class benefit once tested with cross-validation and a properly corrected significance test; practitioners who validate such a choice on one split, or with an uncorrected CV-fold $t$-test, risk chasing noise, particularly for classes as small as Rajshahi (888 total sentences). Third, the one imbalance-handling effect that does survive correction is a harmful one: all three techniques significantly reduce LinearSVC's overall macro-F1, with no corresponding significant benefit to any single class we measured, and we additionally note a plausible, literature-grounded reason specific to SMOTE (Section IV-D): linear interpolation between sparse TF-IDF vectors need not correspond to any realistic sentence representation. Fourth, a direct corpus audit finds that 2.33\% of the cleaned corpus consists of identical sentence text carrying more than one dialect label, concentrated overwhelmingly (in every pairwise combination) within the same five-dialect confusion cluster our models struggle with (Section \ref{sec:crosslabel}); this is a concrete, non-speculative, partially-explanatory factor for that cluster's difficulty that does not require any appeal to geography or lexical similarity, and to our knowledge this specific audit has not been reported for BanglaDial before. Fifth, a hierarchical, cluster-first classifier motivated by our own confusability analysis is actively harmful with realistic (92\%-accurate) routing, but a controlled oracle-routing comparison shows the decomposition itself provides a substantial, broad, and statistically significant improvement when routing is accurate -- the practical lesson is that routing accuracy, not the architectural idea, is the binding constraint, and future work should prioritize improving stage-1 routing over abandoning the decomposition. Sixth, the central-Bangladesh confusion cluster is consistent across a preprocessing ablation using a substantially different, independently-motivated cleaning filter, which weakens (though does not eliminate) the concern that it is an artifact of our specific cleaning choices.
+
+This study has several limitations, in addition to those already discussed inline. We restrict our models to classical linear classifiers over TF-IDF features rather than pretrained transformer-based language models (e.g., BanglaBERT), which prior work has shown to be competitive for Bangla dialect identification \cite{ref2}; this is partly a practical constraint (no access to pretrained model weight repositories in our experimental environment) and partly a deliberate choice in favor of the coefficient-level interpretability we rely on in Section V-C, and we view extending this benchmark to fine-tuned transformer models, with a comparable interpretability analysis via attention or gradient-based attribution, as important future work. Second, our preprocessing ablation (Section \ref{sec:ablation}) and cross-label audit (Section \ref{sec:crosslabel}) each rule out one specific alternative explanation for the confusion cluster, but neither -- nor both together -- fully isolates the causal contribution of genuine dialectal similarity versus corpus-construction artifacts; disentangling this fully would require either contacting the original data curators for pre-merge source labels -- which do not exist in the publicly released CSV/XLSX files or the dataset's own preprocessing notebook, as we confirmed directly -- or collecting new dialect data under a single, controlled protocol. This entire study should be read as observational and correlational (Section I) rather than as having isolated the causal effect of class imbalance, confusability, or any single corpus property. Third, our leakage audit (Section \ref{sec:crosslabel}) checks only for exact-text duplication across labels and across our stratified splits; we did not check for \emph{near}-duplicate text (e.g., minor spelling or spacing variants) that could still place highly similar sentences on both sides of a train/test division, which would inflate apparent performance rather than deflate it as exact cross-label duplication does, and we flag this as an open validity threat rather than one we have ruled out. Fourth, our interpretability analysis relies on linear model coefficients, and we now both filter Unicode-invalid fragments programmatically and explicitly annotate which extracted n-grams are confirmed dialectal markers versus unverified fragments (Table \ref{tab:ngrams}); a native-speaker-validated audit of the full top-$k$ feature list per class against a cited reference grammar, and instance-level methods such as SHAP or LIME, are natural extensions we did not undertake here. Fifth, our mechanistic hypothesis for the macro-F1 asymmetry (Section V-B) is motivated by the classifiers' respective objectives but is not separately verified against, e.g., support-vector membership changes; we present it as a plausible explanation rather than a demonstrated mechanism. Sixth, our hierarchical classifier (Section \ref{sec:hierarchical}) tests only a hard/oracle-routing, LinearSVC-based instantiation of the idea; we do not claim all possible hierarchical or cluster-aware architectures would show the same pattern, only that this straightforward version does, with soft-routing and multi-label alternatives remaining untested. Seventh, all cross-validated results are reported as mean $\pm$ one standard deviation across 5 folds; where we discuss individual comparisons in the text we additionally computed 95\% confidence intervals (mean $\pm 1.24\times$std, using the $t$-distribution critical value for 4 degrees of freedom) and confirm they are consistent with the significance conclusions reported -- for example, the LinearSVC baseline's macro-F1 95\% CI is [0.750, 0.761] versus [0.745, 0.754] for LinearSVC+class-weighting, a separation consistent with, though narrower than, what the corrected significance test independently supports.
+
+\section{Conclusion}
+
+We presented an observational benchmark study of regional Bangla dialect identification on the BanglaDial corpus, addressing three research questions about the class imbalance that the dataset's creators acknowledge but do not empirically analyze. On RQ1, we show that a linear SVM over combined word and character TF-IDF features achieves a cross-validated macro-F1 of 0.756 $\pm$ 0.004, but that this aggregate score conceals per-class F1 ranging from 0.60 to 0.90 -- a range only weakly and non-significantly associated with class size ($r=0.11$, $p=0.74$). On RQ2, extending standard imbalance-handling techniques to both classifiers under 5-fold cross-validation with a variance-corrected, multiple-comparison-corrected significance test, we find that none of class weighting, random oversampling, or SMOTE produces a statistically significant minority-class benefit for either classifier, while all three significantly harm LinearSVC's overall macro-F1. On RQ3, a direct corpus audit finds that 2.33\% of the cleaned corpus consists of sentences whose exact text carries more than one dialect label, disproportionately concentrated within a five-dialect central-Bangladesh confusion cluster, offering a concrete, corpus-level factor associated with that cluster's difficulty alongside (and not fully separable from) lower character retention under our preprocessing pipeline and possible lexical/orthographic proximity between neighboring dialects. Testing a hierarchical, cluster-first classifier motivated by this confusability pattern, we find it significantly underperforms the flat baseline under realistic (92\%-accurate) routing, but significantly and substantially \emph{outperforms} it under oracle routing -- indicating that the decomposition strategy itself is sound and that improving stage-1 routing accuracy, not abandoning the architecture, is the actionable next step. We are not aware of a prior study that tests this specific hierarchical decomposition for Bangla dialect data with both a realistic and an oracle-routing condition, though we frame this as a gap in the specific combination of design choices rather than a claim that no related idea has been explored. All code needed to reproduce every number in this paper from the public BanglaDial release, with a fixed random seed and documented library versions, is provided as supplementary material. We hope this benchmark encourages future work on Bangla dialect NLP to report class-size/performance associations quantitatively rather than qualitatively, to validate imbalance-handling choices with properly corrected cross-validation significance testing across multiple classifiers, to audit merged corpora directly for cross-label duplication before attributing confusability to linguistic causes, and to isolate architectural bottlenecks (such as routing accuracy) with oracle-style controls before concluding that an intuitively reasonable fix does not work.
+
+\begin{thebibliography}{00}
+\bibitem{ref1} M. H. Mahi et al., ``BanglaDial: A Merged and Imbalanced Text Dataset for Bengali Regional Dialect Analysis,'' Data in Brief, 2025. DOI: 10.1016/j.dib.2025.112200. Data: Mendeley Data, V2, 2025, DOI: 10.17632/sx6ybcps2n.2; code and data mirror: \url{https://github.com/Mehraj-Hossain-Mahi/BanglaDial}.
+\bibitem{ref2} F. Faria et al., ``Vashantor: A Large-scale Multilingual Benchmark Dataset for Automated Translation of Bangla Regional Dialects to Bangla Language,'' arXiv preprint, 2023.
+\bibitem{ref3} ``Kothon: A Large-Scale Dataset for Machine Translation of the Chittagonian and Sylheti Dialects into Standard Bangla,'' Mendeley Data, V4, 2026. DOI: 10.17632/2fv6vf9v2z.4.
+\bibitem{ref4} A. Rahman, N. Hasan Muna, and M. S. Prity, ``BD-Dialect: A Multiregional Bangla Language Dataset,'' Mendeley Data, V2, 2026. DOI: 10.17632/k769s4vk5z.2.
+\bibitem{ref5} N. V. Chawla, K. W. Bowyer, L. O. Hall, and W. P. Kegelmeyer, ``SMOTE: Synthetic Minority Over-sampling Technique,'' Journal of Artificial Intelligence Research, vol. 16, pp. 321--357, 2002.
+\bibitem{ref6} T.-Y. Lin, P. Goyal, R. Girshick, K. He, and P. Doll\'ar, ``Focal Loss for Dense Object Detection,'' in Proc. IEEE Int. Conf. on Computer Vision (ICCV), 2017, pp. 2980--2988.
+\bibitem{ref7} A. Bhattacharjee, T. Hasan, W. Ahmad, K. S. Mubasshir, M. S. Islam, A. Iqbal, M. S. Rahman, and R. Shahriyar, ``BanglaBERT: Language Model Pretraining and Benchmarks for Low-Resource Language Understanding Evaluation in Bangla,'' in Findings of the Association for Computational Linguistics: NAACL 2022, Seattle, USA, 2022, pp. 1318--1327.
+\bibitem{ref8} K. I. Islam, S. Kar, M. S. Islam, and M. R. Amin, ``SentNoB: A Dataset for Analysing Sentiment on Noisy Bangla Texts,'' in Findings of the Association for Computational Linguistics: EMNLP 2021, Punta Cana, Dominican Republic, 2021, pp. 3265--3271.
+\bibitem{ref9} M. Abdul-Mageed, A. Keleg, A. Elmadany, C. Zhang, I. Hamed, W. Magdy, H. Bouamor, and N. Habash, ``NADI 2024: The Fifth Nuanced Arabic Dialect Identification Shared Task,'' in Proc. Second Arabic Natural Language Processing Conference (ArabicNLP), Bangkok, Thailand, 2024, pp. 709--728.
+\bibitem{ref10} M. M. Jawad, R. Ahmed, I. S. Apan, T. H. Tomal, F. Haider, M. S. Hossain, and M. F. A. Bhuiyan, ``Benchmarking Large Language Models on Bangla Dialect Translation and Dialectal Sentiment Analysis,'' in Proc. Second Workshop on Bangla Language Processing (BLP-2025), Mumbai, India, 2025, pp. 322--337.
+\bibitem{ref11} K. M. J. Sami, D. Sumit, A. Hossain, and F. Sadeque, ``Benchmarking Bengali Dialectal Bias: A Multi-Stage Framework for Evaluating LLM Question-Answering Across Regional Dialects,'' arXiv preprint arXiv:2603.21359, 2026.
+\bibitem{ref12} G. Salton and C. Buckley, ``Term-weighting approaches in automatic text retrieval,'' Information Processing \& Management, vol. 24, no. 5, pp. 513--523, 1988.
+\bibitem{ref13} G. Lema\^itre, F. Nogueira, and C. K. Aridas, ``Imbalanced-learn: A Python Toolbox to Tackle the Curse of Imbalanced Datasets in Machine Learning,'' Journal of Machine Learning Research, vol. 18, no. 17, pp. 1--5, 2017.
+\bibitem{ref14} F. Pedregosa, G. Varoquaux, A. Gramfort, V. Michel, B. Thirion, O. Grisel, M. Blondel, P. Prettenhofer, R. Weiss, V. Dubourg, J. Vanderplas, A. Passos, D. Cournapeau, M. Brucher, M. Perrot, and E. Duchesnay, ``Scikit-learn: Machine Learning in Python,'' Journal of Machine Learning Research, vol. 12, pp. 2825--2830, 2011.
+\bibitem{ref15} R.-E. Fan, K.-W. Chang, C.-J. Hsieh, X.-R. Wang, and C.-J. Lin, ``LIBLINEAR: A Library for Large Linear Classification,'' Journal of Machine Learning Research, vol. 9, pp. 1871--1874, 2008.
+\bibitem{ref16} C. Nadeau and Y. Bengio, ``Inference for the Generalization Error,'' Machine Learning, vol. 52, no. 3, pp. 239--281, 2003.
+\bibitem{ref17} Y. Benjamini and Y. Hochberg, ``Controlling the False Discovery Rate: A Practical and Powerful Approach to Multiple Testing,'' Journal of the Royal Statistical Society: Series B, vol. 57, no. 1, pp. 289--300, 1995.
+\end{thebibliography}
+
+\end{document}

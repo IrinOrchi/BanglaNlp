@@ -1,0 +1,106 @@
+{
+  "per_class": [
+    {
+      "label": "Barisal",
+      "n_total": 4146,
+      "precision": 0.8486005089058524,
+      "recall": 0.804583835946924,
+      "f1": 0.8260061919504644,
+      "support_test": 829
+    },
+    {
+      "label": "Chittagong",
+      "n_total": 8717,
+      "precision": 0.9044548651817116,
+      "recall": 0.8852553069420539,
+      "f1": 0.8947521020585677,
+      "support_test": 1743
+    },
+    {
+      "label": "Kishoreganj",
+      "n_total": 8675,
+      "precision": 0.7046321525885558,
+      "recall": 0.7452449567723343,
+      "f1": 0.7243697478991596,
+      "support_test": 1735
+    },
+    {
+      "label": "Mymensingh",
+      "n_total": 3212,
+      "precision": 0.7158730158730159,
+      "recall": 0.7024922118380063,
+      "f1": 0.7091194968553459,
+      "support_test": 642
+    },
+    {
+      "label": "Narail",
+      "n_total": 7796,
+      "precision": 0.7679658952496955,
+      "recall": 0.8088518280949326,
+      "f1": 0.7878787878787878,
+      "support_test": 1559
+    },
+    {
+      "label": "Narsingdi",
+      "n_total": 5833,
+      "precision": 0.6181491464510332,
+      "recall": 0.5895458440445587,
+      "f1": 0.6035087719298246,
+      "support_test": 1167
+    },
+    {
+      "label": "Noakhali",
+      "n_total": 2498,
+      "precision": 0.8470066518847007,
+      "recall": 0.764,
+      "f1": 0.8033648790746583,
+      "support_test": 500
+    },
+    {
+      "label": "Rajshahi",
+      "n_total": 888,
+      "precision": 0.8709677419354839,
+      "recall": 0.6067415730337079,
+      "f1": 0.7152317880794702,
+      "support_test": 178
+    },
+    {
+      "label": "Rangpur",
+      "n_total": 5876,
+      "precision": 0.7485131690739167,
+      "recall": 0.7497872340425532,
+      "f1": 0.7491496598639455,
+      "support_test": 1175
+    },
+    {
+      "label": "Standard_Bangla",
+      "n_total": 4396,
+      "precision": 0.7572614107883817,
+      "recall": 0.8304891922639362,
+      "f1": 0.7921866521975041,
+      "support_test": 879
+    },
+    {
+      "label": "Sylhet",
+      "n_total": 3798,
+      "precision": 0.8402130492676432,
+      "recall": 0.8302631578947368,
+      "f1": 0.8352084712111185,
+      "support_test": 760
+    },
+    {
+      "label": "Tangail",
+      "n_total": 5483,
+      "precision": 0.6267281105990783,
+      "recall": 0.6198723792160438,
+      "f1": 0.6232813932172319,
+      "support_test": 1097
+    }
+  ],
+  "pearson_r_size_f1": 0.10795612101120848,
+  "pearson_p_size_f1": 0.7384120641769611,
+  "pearson_r_logsize_f1": 0.09118500807952662,
+  "pearson_p_logsize_f1": 0.7780686178885583,
+  "spearman_r_size_f1": 0.07692307692307693,
+  "spearman_p_size_f1": 0.8121826980280591
+}

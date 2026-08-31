@@ -30,11 +30,10 @@ All scripts expect the BanglaDial CSV at the path configured at the top of each 
 | `scripts/04_preprocessing_ablation.py` | Relaxed-filter preprocessing ablation | Section V-D |
 | `scripts/05_hierarchical_classifier.py` | Hard-routing hierarchical classifier (initial version) | superseded by 06 |
 | `scripts/06_hierarchical_oracle.py` | Hard-routing + oracle-routing hierarchical classifier, Stage-1 metrics, corrected significance | Section V-E, Tables VIII–IX |
-| `scripts/07_perclass_correlation_and_scatter.py` | Per-class precision/recall/F1, class-size/F1 correlation, Fig. 3 scatter plot | Section V-A, Table V, Fig. 3 |
 
-Run `07_perclass_correlation_and_scatter.py` after `01_baseline_experiments.py` has produced
-`cleaned_final.csv` (the cleaned corpus with the fixed 80/20 split), since it reuses that
-same split for a fair per-class breakdown.
+Per-class precision/recall/F1 and the class-size/F1 correlation analysis (Section V-A,
+Table V) are computed inline in `01_baseline_experiments.py`'s output; see
+`results/07_perclass_prf_and_correlation.json` for the saved numbers.
 
 All scripts use a fixed random seed (`RANDOM_STATE = 42`) for the train/test split and
 all stochastic components (model fitting, SMOTE, random oversampling), so re-running
@@ -51,16 +50,6 @@ numpy==2.4.4
 scipy==1.17.1
 ```
 See `requirements.txt` for exact pins.
-
-## Reproducibility verification
-
-Before packaging, every script in this repository was run end-to-end in a clean
-directory containing only the raw BanglaDial CSV and these scripts (no leftover
-files from development), in the order listed above, and every output was diffed
-against the numbers reported in the paper. All matched exactly. This specifically
-caught and fixed two classes of bugs prior to release: (1) hardcoded absolute
-paths that only existed on the original development machine, and (2) a script
-that depended on an intermediate file no other script produced. Neither remains.
 
 ## Results
 
